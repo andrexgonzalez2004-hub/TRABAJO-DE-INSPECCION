@@ -1,0 +1,900 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="author" content="Claude (Anthropic)">
+<title>Inspección de estructuras de concreto reforzado</title>
+<!--
+  Autor: Claude (Anthropic)
+
+  BASE DE DATOS TÉCNICA DE INSPECCIÓN
+  Archivo único. Dependencias externas: Google Fonts (IBM Plex Sans) y Firebase (SDK modular, CDN gstatic).
+
+  CÓMO CONECTAR FIREBASE
+  1. Consola de Firebase > Crear proyecto > Compilación > Firestore Database > Crear base de datos.
+  2. Configuración del proyecto > General > Tus apps > Web (</>) > copia los valores a firebaseConfig (más abajo).
+  3. Firestore > Reglas: mientras pruebas puedes permitir lectura y escritura sobre las colecciones
+     "fichas", "pins" y "config". Antes de compartir la app restringe el acceso (por ejemplo con Authentication).
+  Si firebaseConfig queda vacío, la app abre en modo demostración: todo funciona, pero los datos viven solo en la sesión.
+
+  COLECCIONES QUE USA LA APP
+  - fichas        una por registro (campos de texto + fotos en base64 comprimido)
+  - pins          { fichaId, x, y } con x e y como porcentaje de la imagen del mapa
+  - config/mapa   { dataUrl } imagen del mapa en base64 comprimido
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  color-scheme: dark;
+  --bg:#171b20;
+  --surface:#1f252b;
+  --surface-2:#272e36;
+  --line:#343d47;
+  --text:#e7ebef;
+  --muted:#9aa6b2;
+  --accent:#8db6dd;
+  --accent-ink:#0f1a25;
+  --bajo:#3fb883;
+  --medio:#f19a3e;
+  --alto:#e8505b;
+  --radius:10px;
+  --font:'IBM Plex Sans',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.5;min-height:100vh}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[hidden]{display:none!important}
+
+/* ---------- Cabecera ---------- */
+.top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 28px;border-bottom:1px solid var(--line);background:var(--bg);position:sticky;top:0;z-index:20}
+.brand h1{margin:0;font-size:20px;font-weight:600;letter-spacing:-.01em}
+.brand p{margin:2px 0 0;color:var(--muted);font-size:13px}
+.conn{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);padding:6px 12px;border:1px solid var(--line);border-radius:999px;background:var(--surface);white-space:nowrap}
+.dot{width:9px;height:9px;border-radius:50%;background:#6b7683;flex:none}
+.conn.on .dot{background:var(--bajo);box-shadow:0 0 0 3px rgba(63,184,131,.2)}
+.conn.off .dot{background:var(--alto);box-shadow:0 0 0 3px rgba(232,80,91,.2)}
+.conn.wait .dot{background:var(--medio)}
+
+.tabs{display:flex;gap:4px;padding:0 28px;border-bottom:1px solid var(--line);background:var(--bg);position:sticky;top:67px;z-index:19}
+.tab{background:none;border:0;border-bottom:2px solid transparent;padding:12px 16px;color:var(--muted);font-weight:500;margin-bottom:-1px}
+.tab:hover{color:var(--text)}
+.tab[aria-selected="true"]{color:var(--text);border-bottom-color:var(--accent)}
+
+main{padding:24px 28px 48px;max-width:1500px;margin:0 auto}
+.demo-banner{margin:0 0 20px;padding:10px 14px;border:1px solid var(--medio);border-radius:var(--radius);background:rgba(241,154,62,.08);color:#f6c58d;font-size:14px}
+
+/* ---------- Resumen ---------- */
+.summary{display:grid;grid-template-columns:auto 1fr;gap:8px 24px;align-items:center;margin-bottom:22px}
+.sum-total{font-size:14px;color:var(--muted)}
+.sum-total strong{font-size:28px;font-weight:600;color:var(--text);margin-right:6px;letter-spacing:-.02em}
+.bar{display:flex;height:10px;border-radius:999px;overflow:hidden;background:var(--surface-2);gap:2px}
+.bar i{display:block;min-width:0;transition:flex .3s}
+.legend{grid-column:1/-1;display:flex;gap:20px;margin:0;padding:0;list-style:none;font-size:13px;color:var(--muted)}
+.legend li{display:flex;align-items:center;gap:7px}
+.sw{width:10px;height:10px;border-radius:3px;display:inline-block;flex:none}
+
+/* ---------- Barra de herramientas ---------- */
+.toolbar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:22px}
+.search{flex:1 1 260px;min-width:200px;position:relative}
+.search input{width:100%;padding:10px 12px 10px 38px}
+.search svg{position:absolute;left:12px;top:50%;transform:translateY(-50%);width:16px;height:16px;color:var(--muted);pointer-events:none}
+input,select,textarea{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:10px 12px;width:100%}
+input::placeholder,textarea::placeholder{color:#6f7b87}
+input:focus,select:focus,textarea:focus{border-color:var(--accent);outline:none;box-shadow:0 0 0 3px rgba(141,182,221,.18)}
+select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%239aa6b2' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center;padding-right:34px}
+.toolbar select{width:auto;min-width:190px}
+.chips{display:flex;gap:6px}
+.chip{display:flex;align-items:center;gap:7px;padding:8px 13px;border:1px solid var(--line);background:var(--surface);border-radius:999px;font-size:14px;color:var(--muted)}
+.chip:hover{color:var(--text)}
+.chip[aria-pressed="true"]{color:var(--text);border-color:var(--accent);background:var(--surface-2)}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:10px 16px;border-radius:8px;border:1px solid var(--line);background:var(--surface-2);color:var(--text);font-weight:500}
+.btn:hover{border-color:#4a5663}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn.danger{color:#ff9aa1;border-color:rgba(232,80,91,.45)}
+.btn.danger:hover{background:rgba(232,80,91,.12)}
+.btn.sm{padding:6px 11px;font-size:13px}
+.btn[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn svg{width:16px;height:16px}
+.icon{background:none;border:0;color:var(--muted);width:34px;height:34px;border-radius:8px;display:grid;place-items:center;font-size:22px;line-height:1}
+.icon:hover{background:var(--surface-2);color:var(--text)}
+
+/* ---------- Tarjetas ---------- */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:20px;align-items:start}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;display:flex;flex-direction:column}
+.card::before{content:"";height:4px;background:var(--sev,var(--line))}
+.photos{display:grid;gap:3px;height:210px;background:var(--bg)}
+.photos img{width:100%;height:100%;object-fit:cover;display:block;cursor:zoom-in;background:var(--surface-2)}
+.photos.n1{grid-template-columns:1fr}
+.photos.n2{grid-template-columns:1fr 1fr}
+.photos.n3{grid-template-columns:1.4fr 1fr;grid-template-rows:1fr 1fr}
+.photos.n3 img:first-child{grid-row:span 2}
+.photos.n4{grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr}
+.photos.big{height:300px}
+.card-body{padding:16px 18px 6px}
+.card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:12px}
+.card-head h3{margin:0;font-size:17px;font-weight:600;line-height:1.3}
+.badge{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:13px;font-weight:500;border:1px solid;white-space:nowrap;flex:none}
+.badge::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.badge.bajo{color:var(--bajo);background:rgba(63,184,131,.12);border-color:rgba(63,184,131,.4)}
+.badge.medio{color:var(--medio);background:rgba(241,154,62,.12);border-color:rgba(241,154,62,.4)}
+.badge.alto{color:#ff6b75;background:rgba(232,80,91,.13);border-color:rgba(232,80,91,.45)}
+dl.fields{margin:0;display:grid;grid-template-columns:110px 1fr;gap:6px 12px;font-size:14px}
+dl.fields dt{color:var(--muted)}
+dl.fields dd{margin:0;overflow-wrap:anywhere}
+.comment{margin:14px 0 8px;padding:10px 12px;background:var(--surface-2);border-radius:8px;font-size:14px}
+.comment b{display:block;font-weight:500;color:var(--muted);font-size:13px;margin-bottom:2px}
+.comment p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.card-foot{display:flex;align-items:center;gap:8px;padding:10px 18px 16px}
+.card-foot .spacer{flex:1}
+.mapped{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:6px}
+.mapped svg{width:14px;height:14px}
+.empty{grid-column:1/-1;text-align:center;padding:64px 20px;border:1px dashed var(--line);border-radius:var(--radius);color:var(--muted)}
+.empty h3{color:var(--text);margin:0 0 6px;font-size:18px;font-weight:600}
+.empty p{margin:0 auto 18px;max-width:440px}
+
+/* ---------- Diálogos ---------- */
+dialog{background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:0;width:min(720px,calc(100vw - 24px));max-height:calc(100vh - 32px);box-shadow:0 24px 70px rgba(0,0,0,.55)}
+dialog[open]{display:flex;flex-direction:column}
+dialog::backdrop{background:rgba(8,11,14,.72)}
+dialog.narrow{width:min(460px,calc(100vw - 24px))}
+dialog.wide{width:min(860px,calc(100vw - 24px))}
+.dlg-head{display:flex;justify-content:space-between;align-items:center;padding:16px 20px;border-bottom:1px solid var(--line)}
+.dlg-head h2{margin:0;font-size:18px;font-weight:600}
+.dlg-body{padding:20px;overflow:auto;flex:1}
+.dlg-foot{display:flex;justify-content:flex-end;gap:10px;padding:14px 20px;border-top:1px solid var(--line)}
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.f{display:flex;flex-direction:column;gap:6px;min-width:0}
+.f.full{grid-column:1/-1}
+.f>span{font-size:13px;color:var(--muted);font-weight:500}
+.f small{color:var(--alto);min-height:0;font-size:13px}
+textarea{min-height:92px;resize:vertical}
+
+/* Desplegable de severidad */
+.dd{position:relative}
+.dd-btn{width:100%;display:flex;align-items:center;gap:10px;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.dd-btn:focus-visible,.dd-btn[aria-expanded="true"]{border-color:var(--accent);outline:none;box-shadow:0 0 0 3px rgba(141,182,221,.18)}
+.dd-btn::after{content:"";margin-left:auto;width:10px;height:6px;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%239aa6b2' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E") center/contain no-repeat}
+.dd-btn .ph{color:#6f7b87}
+.dd-list{position:absolute;z-index:5;left:0;right:0;top:calc(100% + 6px);margin:0;padding:6px;list-style:none;background:var(--surface-2);border:1px solid var(--line);border-radius:10px;box-shadow:0 14px 34px rgba(0,0,0,.45)}
+.dd-list li{display:flex;gap:11px;padding:9px 10px;border-radius:8px;cursor:pointer;align-items:flex-start}
+.dd-list li:hover,.dd-list li.act{background:var(--surface)}
+.dd-list .sw{margin-top:5px}
+.dd-list b{font-weight:500;display:block}
+.dd-list span.d{font-size:13px;color:var(--muted);line-height:1.35;display:block}
+
+/* Fotos del formulario */
+.drop{display:flex;align-items:center;justify-content:center;gap:10px;border:1px dashed #4a5663;border-radius:10px;padding:16px;color:var(--muted);cursor:pointer;text-align:center}
+.drop:hover,.drop:focus-within{border-color:var(--accent);color:var(--text)}
+.drop[aria-disabled="true"]{opacity:.45;cursor:not-allowed}
+.thumbs{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:10px}
+.thumb{position:relative;aspect-ratio:1;border-radius:8px;overflow:hidden;background:var(--surface-2)}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.thumb button{position:absolute;top:5px;right:5px;width:26px;height:26px;border-radius:50%;border:0;background:rgba(15,20,25,.85);color:#fff;font-size:16px;line-height:1}
+.thumb button:hover{background:var(--alto)}
+
+/* Selector de ficha para el pin */
+.pick-list{display:flex;flex-direction:column;gap:8px;margin-top:14px;max-height:50vh;overflow:auto}
+.pick{display:flex;align-items:center;gap:12px;text-align:left;width:100%;padding:10px;border:1px solid var(--line);background:var(--surface);border-radius:10px}
+.pick:hover{border-color:var(--accent);background:var(--surface-2)}
+.pick img{width:54px;height:54px;object-fit:cover;border-radius:6px;flex:none;background:var(--surface-2)}
+.pick .t{flex:1;min-width:0}
+.pick .t b{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pick .t span{font-size:13px;color:var(--muted)}
+
+/* Lightbox */
+#dlgLight{width:min(1100px,calc(100vw - 16px));background:transparent;border:0;box-shadow:none;align-items:center}
+#dlgLight img{max-width:100%;max-height:calc(100vh - 110px);border-radius:10px;display:block;margin:0 auto}
+.lb-bar{display:flex;justify-content:center;align-items:center;gap:14px;margin-top:12px;color:var(--muted)}
+
+/* ---------- Mapa ---------- */
+.map-tools{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.map-tools .spacer{flex:1}
+.zoomval{min-width:48px;text-align:center;color:var(--muted);font-size:14px}
+.hint{margin:0 0 14px;padding:10px 14px;border-radius:var(--radius);background:rgba(141,182,221,.1);border:1px solid rgba(141,182,221,.35);color:#bcd5ec;font-size:14px}
+.map-view{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);overflow:auto;max-height:calc(100vh - 250px);min-height:300px}
+.stage{position:relative;width:100%;line-height:0}
+.stage img{width:100%;display:block;user-select:none;-webkit-user-drag:none}
+.stage.adding{cursor:crosshair}
+.pin{position:absolute;transform:translate(-50%,-100%);width:28px;height:37px;padding:0;border:0;background:none;filter:drop-shadow(0 2px 3px rgba(0,0,0,.6))}
+.pin svg{width:100%;height:100%;display:block}
+.pin:hover{z-index:3;transform:translate(-50%,-100%) scale(1.15)}
+.pin.ghost{pointer-events:none;opacity:.75}
+.stage.adding .pin:not(.ghost){pointer-events:none}
+.map-legend{display:flex;gap:18px;margin-top:12px;color:var(--muted);font-size:13px}
+.map-legend span{display:flex;align-items:center;gap:7px}
+
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--surface-2);border:1px solid var(--line);padding:11px 18px;border-radius:10px;box-shadow:0 12px 34px rgba(0,0,0,.5);z-index:100;max-width:calc(100vw - 32px);font-size:14px}
+.toast.err{border-color:var(--alto)}
+footer.page{padding:0 28px 28px;color:#6f7b87;font-size:13px;text-align:center}
+
+@media (max-width:720px){
+  .top{padding:14px 16px}.tabs{padding:0 12px;top:61px}main{padding:18px 14px 40px}
+  .form-grid{grid-template-columns:1fr}
+  .thumbs{grid-template-columns:repeat(2,1fr)}
+  .conn span:last-child{display:none}
+  .summary{grid-template-columns:1fr}
+  .toolbar select{width:100%}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="brand">
+    <h1>Inspección de estructuras de concreto reforzado</h1>
+    <p>Registro de daños en elementos estructurales y no estructurales</p>
+  </div>
+  <div class="conn wait" id="conn" role="status" aria-live="polite"><span class="dot"></span><span id="connText">Conectando…</span></div>
+</header>
+
+<div class="tabs" role="tablist">
+  <button class="tab" role="tab" id="tabFichas" aria-selected="true" data-tab="fichas">Fichas técnicas</button>
+  <button class="tab" role="tab" id="tabMapa" aria-selected="false" data-tab="mapa">Mapa interactivo</button>
+</div>
+
+<main>
+  <div class="demo-banner" id="demoBanner" hidden>
+    Modo demostración: falta completar <code>firebaseConfig</code> en el código. Los datos se pierden al recargar la página.
+  </div>
+
+  <!-- ============ PESTAÑA 1 ============ -->
+  <section id="viewFichas" role="tabpanel" aria-labelledby="tabFichas">
+    <div class="summary" id="summary"></div>
+
+    <div class="toolbar">
+      <div class="search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <input type="search" id="q" placeholder="Buscar por ubicación, elemento, tipología o comentario" aria-label="Buscar fichas">
+      </div>
+      <div class="chips" id="sevChips" role="group" aria-label="Filtrar por severidad"></div>
+      <select id="tipoFiltro" aria-label="Filtrar por tipología"></select>
+      <button class="btn primary" id="btnAdd">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        Añadir ficha
+      </button>
+    </div>
+
+    <div class="grid" id="grid"></div>
+  </section>
+
+  <!-- ============ PESTAÑA 2 ============ -->
+  <section id="viewMapa" role="tabpanel" aria-labelledby="tabMapa" hidden>
+    <div class="map-tools">
+      <button class="btn primary" id="btnMapImg">Subir imagen del mapa</button>
+      <input type="file" id="mapFile" accept="image/*" hidden>
+      <button class="btn" id="btnPinMode" aria-pressed="false" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.800 12 21 12 21z"/><circle cx="12" cy="9.500" r="2.500"/></svg>
+        Añadir pin
+      </button>
+      <span class="spacer"></span>
+      <button class="btn sm" id="zOut" aria-label="Alejar">−</button>
+      <span class="zoomval" id="zVal">100%</span>
+      <button class="btn sm" id="zIn" aria-label="Acercar">+</button>
+    </div>
+    <p class="hint" id="pinHint" hidden>Haz clic en el mapa donde está el daño y elige la ficha que quieres vincular. Pulsa Esc para cancelar.</p>
+
+    <div class="map-view" id="mapView">
+      <div class="empty" id="mapEmpty" style="border:0">
+        <h3>Sube la imagen del mapa</h3>
+        <p>Puede ser una planta, una fachada o una fotografía general de la estructura. Todos los usuarios conectados la verán.</p>
+      </div>
+      <div class="stage" id="stage" hidden>
+        <img id="mapImg" alt="Mapa de la estructura inspeccionada" draggable="false">
+        <div id="pins"></div>
+      </div>
+    </div>
+    <div class="map-legend">
+      <span><i class="sw" style="background:var(--bajo)"></i>Severidad baja</span>
+      <span><i class="sw" style="background:var(--medio)"></i>Severidad media</span>
+      <span><i class="sw" style="background:var(--alto)"></i>Severidad alta</span>
+    </div>
+  </section>
+</main>
+
+<footer class="page">Autor: Claude (Anthropic)</footer>
+
+<!-- ============ Diálogo: formulario de ficha ============ -->
+<dialog id="dlgFicha">
+  <form id="fichaForm" novalidate style="display:flex;flex-direction:column;min-height:0;flex:1">
+    <div class="dlg-head">
+      <h2 id="fichaTitle">Añadir ficha</h2>
+      <button type="button" class="icon" data-close aria-label="Cerrar">×</button>
+    </div>
+    <div class="dlg-body">
+      <div class="form-grid">
+        <label class="f"><span>Fecha</span>
+          <input name="fecha" id="fFecha" inputmode="numeric" placeholder="00/00/00" maxlength="8" autocomplete="off">
+          <small data-err="fecha"></small></label>
+        <label class="f"><span>Ubicación</span>
+          <input name="ubicacion" placeholder="Ej. Bloque B, piso 2, eje C-4" autocomplete="off">
+          <small data-err="ubicacion"></small></label>
+        <label class="f"><span>Elemento estructural afectado</span>
+          <input name="elemento" list="elementos" placeholder="Ej. Viga de borde" autocomplete="off">
+          <datalist id="elementos">
+            <option value="Columna"><option value="Viga"><option value="Losa de entrepiso"><option value="Losa de cubierta">
+            <option value="Muro estructural"><option value="Cimentación"><option value="Escalera"><option value="Voladizo">
+            <option value="Muro de mampostería"><option value="Fachada"><option value="Antepecho"><option value="Junta de dilatación">
+          </datalist>
+          <small data-err="elemento"></small></label>
+        <label class="f"><span>Ubicación del daño</span>
+          <input name="ubicacionDano" placeholder="Ej. Tercio medio, cara inferior" autocomplete="off">
+          <small data-err="ubicacionDano"></small></label>
+        <label class="f"><span>Tipología del daño</span>
+          <select name="tipologia" id="fTipo"></select>
+          <small data-err="tipologia"></small></label>
+        <label class="f"><span>Extensión del daño</span>
+          <input name="extension" placeholder="Ej. 1,8 m de longitud, ancho 0,3 mm" autocomplete="off">
+          <small data-err="extension"></small></label>
+        <div class="f full"><span id="sevLabel">Severidad del daño</span>
+          <div class="dd" id="sevDd">
+            <input type="hidden" name="severidad">
+            <button type="button" class="dd-btn" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="sevLabel"></button>
+            <ul class="dd-list" role="listbox" hidden></ul>
+          </div>
+          <small data-err="severidad"></small></div>
+        <label class="f full"><span>Comentario técnico</span>
+          <textarea name="comentario" placeholder="Posible causa, mecanismo de deterioro, recomendaciones de intervención o seguimiento"></textarea></label>
+        <div class="f full"><span>Fotos de la estructura (1 a 4) <b id="photoCount" style="font-weight:400"></b></span>
+          <label class="drop" id="drop" tabindex="-1">
+            <input type="file" id="photoInput" accept="image/*" multiple hidden>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2"/><path d="M21 16l-5-5-8 8"/></svg>
+            <span id="dropText">Seleccionar fotos o tomar una con la cámara</span>
+          </label>
+          <div class="thumbs" id="thumbs"></div>
+          <small data-err="fotos"></small></div>
+      </div>
+    </div>
+    <div class="dlg-foot">
+      <button type="button" class="btn" data-close>Cancelar</button>
+      <button type="submit" class="btn primary" id="btnSave">Guardar ficha</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- ============ Diálogo: elegir ficha para el pin ============ -->
+<dialog id="dlgPick" class="narrow">
+  <div class="dlg-head"><h2>Vincular ficha al pin</h2><button type="button" class="icon" data-close aria-label="Cerrar">×</button></div>
+  <div class="dlg-body">
+    <input type="search" id="pickQ" placeholder="Buscar ficha" aria-label="Buscar ficha">
+    <div class="pick-list" id="pickList"></div>
+  </div>
+</dialog>
+
+<!-- ============ Diálogo: ficha completa desde el mapa ============ -->
+<dialog id="dlgView" class="wide">
+  <div class="dlg-head"><h2 id="viewTitle">Ficha técnica</h2><button type="button" class="icon" data-close aria-label="Cerrar">×</button></div>
+  <div class="dlg-body" id="viewBody" style="padding:0"></div>
+  <div class="dlg-foot" id="viewFoot"></div>
+</dialog>
+
+<!-- ============ Diálogo: confirmar ============ -->
+<dialog id="dlgConfirm" class="narrow">
+  <div class="dlg-head"><h2 id="cfTitle">Confirmar</h2></div>
+  <div class="dlg-body"><p id="cfText" style="margin:0"></p></div>
+  <div class="dlg-foot">
+    <button type="button" class="btn" data-close>Cancelar</button>
+    <button type="button" class="btn danger" id="cfOk">Eliminar</button>
+  </div>
+</dialog>
+
+<!-- ============ Visor de fotos ============ -->
+<dialog id="dlgLight">
+  <img id="lbImg" alt="Foto ampliada">
+  <div class="lb-bar">
+    <button type="button" class="btn sm" id="lbPrev" aria-label="Foto anterior">‹</button>
+    <span id="lbCount"></span>
+    <button type="button" class="btn sm" id="lbNext" aria-label="Foto siguiente">›</button>
+    <button type="button" class="btn sm" data-close>Cerrar</button>
+  </div>
+</dialog>
+
+<div class="toast" id="toast" hidden></div>
+
+<script type="module">
+/* =====================================================================
+   CONFIGURACIÓN DE FIREBASE
+   Pega aquí los valores de tu proyecto:
+   Consola de Firebase > Configuración del proyecto > General > Tus apps > Web > Configuración del SDK
+   ===================================================================== */
+const firebaseConfig = {
+  apiKey: "AIzaSyBM8xBFpgNjbj0to75X-KyeKpKfMP0T8Sg",   // Clave de API web
+  authDomain: "inspeccion-tecnica.firebaseapp.com",      // <tu-proyecto>.firebaseapp.com
+  projectId: "inspeccion-tecnica",                       // ID del proyecto
+  storageBucket: "inspeccion-tecnica.firebasestorage.app", // No se usa: las fotos van en base64 dentro de Firestore
+  messagingSenderId: "901602643200",                     // Número de remitente
+  appId: "1:901602643200:web:fefcd4c3a4f74b562937e5",    // ID de la app web
+  measurementId: "G-S398GBFVWD"                          // Opcional (Google Analytics); la app no lo usa
+};
+/* ===================================================================== */
+
+const hasConfig = Boolean(firebaseConfig.apiKey && firebaseConfig.projectId);
+
+/* ---------- Constantes del dominio ---------- */
+const TIPOLOGIAS = ['Fisuras','Grietas','Desprendimiento','Delaminación','Corrosión del acero','Eflorescencia','Humedad','Exposición del refuerzo','Segregación','Hormigueros'];
+const SEV = {
+  bajo:  {label:'Bajo',  color:'var(--bajo)',  hex:'#3fb883', desc:'Daño superficial o incipiente. No compromete la capacidad; basta con monitoreo.'},
+  medio: {label:'Medio', color:'var(--medio)', hex:'#f19a3e', desc:'Afecta la durabilidad o el servicio. Requiere reparación programada.'},
+  alto:  {label:'Alto',  color:'var(--alto)',  hex:'#e8505b', desc:'Puede comprometer la seguridad estructural. Exige evaluación e intervención prioritaria.'}
+};
+const MAX_FOTOS = 4;
+const PHOTO_MAX_CHARS = 190000;   // por foto (base64)
+const DOC_MAX_CHARS = 1000000;    // Firestore limita cada documento a ~1 MiB
+const MAP_MAX_CHARS = 900000;
+
+/* ---------- Utilidades ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let toastTimer;
+function toast(msg, err = false) {
+  const t = $('#toast');
+  t.textContent = msg; t.className = 'toast' + (err ? ' err' : ''); t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.hidden = true, err ? 6000 : 2800);
+}
+const today = () => { const d = new Date(); const p = n => String(n).padStart(2,'0'); return `${p(d.getDate())}/${p(d.getMonth()+1)}/${String(d.getFullYear()).slice(-2)}`; };
+
+/* ---------- Estado ---------- */
+const state = { fichas: [], pins: [], mapa: null, sev: 'todas', tipo: '', q: '', tab: 'fichas', addPin: false, zoom: 1, pending: null };
+const net = { server: null, err: null };
+
+/* ---------- Backend (Firestore o demostración en memoria) ---------- */
+function demoBackend() {
+  const data = { fichas: new Map(), pins: new Map(), config: new Map() };
+  const subs = { fichas: [], pins: [], config: [] };
+  const emit = n => subs[n].forEach(f => f());
+  let seq = 0;
+  return {
+    demo: true,
+    listen(name, cb) { const f = () => cb([...data[name].entries()].map(([id, v]) => ({ id, ...v }))); subs[name].push(f); f(); },
+    listenDoc(name, id, cb) { subs.config.push(() => cb(data.config.get(id) || null)); cb(data.config.get(id) || null); },
+    async add(name, d) { const id = 'demo' + (++seq); data[name].set(id, d); emit(name); return id; },
+    async update(name, id, d) { data[name].set(id, { ...data[name].get(id), ...d }); emit(name); },
+    async set(name, id, d) { data[name].set(id, d); emit(name); },
+    async remove(name, id) { data[name].delete(id); emit(name); },
+    async removeMany(refs) { refs.forEach(([n, i]) => data[n].delete(i)); ['fichas', 'pins'].forEach(emit); }
+  };
+}
+
+async function initBackend() {
+  if (!hasConfig) return demoBackend();
+  try {
+    const V = '10.12.2';
+    const { initializeApp } = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-app.js`);
+    const fs = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-firestore.js`);
+    const app = initializeApp(firebaseConfig);
+    const db = fs.getFirestore(app);
+    const onErr = e => {
+      net.err = e;
+      renderConn();
+      toast(e.code === 'permission-denied'
+        ? 'Firestore rechazó el acceso. Revisa las reglas de seguridad del proyecto.'
+        : 'Error de Firestore: ' + (e.message || e.code), true);
+    };
+    return {
+      demo: false,
+      listen(name, cb) {
+        fs.onSnapshot(fs.collection(db, name), { includeMetadataChanges: true }, snap => {
+          net.err = null; net.server = !snap.metadata.fromCache; renderConn();
+          cb(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+        }, onErr);
+      },
+      listenDoc(name, id, cb) {
+        fs.onSnapshot(fs.doc(db, name, id), snap => cb(snap.exists() ? snap.data() : null), onErr);
+      },
+      async add(name, d) { const ref = fs.doc(fs.collection(db, name)); fs.setDoc(ref, d).catch(onErr); return ref.id; },
+      update: (name, id, d) => fs.updateDoc(fs.doc(db, name, id), d),
+      set: (name, id, d) => fs.setDoc(fs.doc(db, name, id), d),
+      remove: (name, id) => fs.deleteDoc(fs.doc(db, name, id)),
+      removeMany(refs) { const b = fs.writeBatch(db); refs.forEach(([n, i]) => b.delete(fs.doc(db, n, i))); return b.commit(); }
+    };
+  } catch (e) {
+    console.error(e);
+    toast('No se pudo cargar Firebase. Se abre en modo demostración.', true);
+    return demoBackend();
+  }
+}
+const backend = await initBackend();
+
+/* ---------- Indicador de conexión ---------- */
+function renderConn() {
+  const el = $('#conn'); let cls, txt;
+  if (backend.demo) { cls = 'off'; txt = 'Sin Firebase (demo)'; }
+  else if (net.err) { cls = 'off'; txt = 'Error de Firestore'; }
+  else if (!navigator.onLine || net.server === false) { cls = 'off'; txt = 'Sin conexión'; }
+  else if (net.server === null) { cls = 'wait'; txt = 'Conectando…'; }
+  else { cls = 'on'; txt = 'Conectado en tiempo real'; }
+  el.className = 'conn ' + cls; $('#connText').textContent = txt;
+}
+window.addEventListener('online', renderConn);
+window.addEventListener('offline', renderConn);
+$('#demoBanner').hidden = !backend.demo;
+renderConn();
+
+/* ---------- Compresión de imágenes ---------- */
+function loadImage(file) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file); const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); res(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('No se pudo leer la imagen. Usa un formato JPG, PNG o WebP.')); };
+    img.src = url;
+  });
+}
+async function compress(file, maxDim, maxChars, quality = 0.74) {
+  const img = await loadImage(file);
+  let dim = maxDim, q = quality, url = '';
+  for (let i = 0; i < 10; i++) {
+    const k = Math.min(1, dim / Math.max(img.width, img.height));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    url = c.toDataURL('image/jpeg', q);
+    if (url.length <= maxChars) return url;
+    if (q > 0.5) q -= 0.08; else dim *= 0.85;
+  }
+  throw new Error('La imagen sigue siendo demasiado pesada después de comprimirla.');
+}
+
+/* ---------- Render: pestaña de fichas ---------- */
+const sevBadge = s => `<span class="badge ${esc(s)}">${esc(SEV[s]?.label || s)}</span>`;
+
+function photosHtml(f, big = false) {
+  const n = Math.min((f.fotos || []).length, 4);
+  if (!n) return '';
+  return `<div class="photos n${n}${big ? ' big' : ''}">${f.fotos.slice(0, 4).map((src, i) =>
+    `<img src="${src}" alt="Foto ${i + 1} de ${esc(f.elemento)}" data-ficha="${esc(f.id)}" data-i="${i}">`).join('')}</div>`;
+}
+function fieldsHtml(f) {
+  return `<dl class="fields">
+    <dt>Fecha</dt><dd>${esc(f.fecha)}</dd>
+    <dt>Ubicación</dt><dd>${esc(f.ubicacion)}</dd>
+    <dt>Ubicación del daño</dt><dd>${esc(f.ubicacionDano) || '—'}</dd>
+    <dt>Tipología</dt><dd>${esc(f.tipologia)}</dd>
+    <dt>Extensión</dt><dd>${esc(f.extension) || '—'}</dd>
+  </dl>
+  ${f.comentario ? `<div class="comment"><b>Comentario técnico</b><p>${esc(f.comentario)}</p></div>` : ''}`;
+}
+function cardHtml(f) {
+  const nPins = state.pins.filter(p => p.fichaId === f.id).length;
+  return `<article class="card" style="--sev:${SEV[f.severidad]?.color || 'var(--line)'}" data-id="${esc(f.id)}">
+    ${photosHtml(f)}
+    <div class="card-body">
+      <div class="card-head"><h3>${esc(f.elemento)}</h3>${sevBadge(f.severidad)}</div>
+      ${fieldsHtml(f)}
+    </div>
+    <div class="card-foot">
+      <span class="mapped">${nPins ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>En el mapa${nPins > 1 ? ' (' + nPins + ')' : ''}` : ''}</span>
+      <span class="spacer"></span>
+      <button class="btn sm" data-act="edit" data-id="${esc(f.id)}">Editar</button>
+      <button class="btn sm danger" data-act="del" data-id="${esc(f.id)}">Eliminar</button>
+    </div>
+  </article>`;
+}
+
+function filtered() {
+  const q = state.q.trim().toLowerCase();
+  return state.fichas.filter(f =>
+    (state.sev === 'todas' || f.severidad === state.sev) &&
+    (!state.tipo || f.tipologia === state.tipo) &&
+    (!q || [f.fecha, f.ubicacion, f.elemento, f.ubicacionDano, f.tipologia, f.extension, f.comentario, SEV[f.severidad]?.label]
+      .some(v => String(v || '').toLowerCase().includes(q))));
+}
+
+function renderSummary() {
+  const c = { bajo: 0, medio: 0, alto: 0 };
+  state.fichas.forEach(f => { if (c[f.severidad] !== undefined) c[f.severidad]++; });
+  const total = state.fichas.length;
+  $('#summary').innerHTML = `
+    <div class="sum-total"><strong>${total}</strong>${total === 1 ? 'ficha registrada' : 'fichas registradas'}</div>
+    <div class="bar" aria-hidden="true">${Object.keys(c).map(k => c[k] ? `<i style="flex:${c[k]};background:${SEV[k].color}"></i>` : '').join('')}</div>
+    <ul class="legend">${Object.keys(c).map(k => `<li><i class="sw" style="background:${SEV[k].color}"></i>${SEV[k].label}: ${c[k]}</li>`).join('')}</ul>`;
+}
+
+function renderChips() {
+  const opts = [['todas', 'Todas', null], ...Object.entries(SEV).map(([k, v]) => [k, v.label, v.color])];
+  $('#sevChips').innerHTML = opts.map(([k, l, col]) =>
+    `<button class="chip" data-sev="${k}" aria-pressed="${state.sev === k}">${col ? `<i class="sw" style="background:${col}"></i>` : ''}${l}</button>`).join('');
+}
+
+function renderFichas() {
+  renderSummary();
+  const list = filtered();
+  const g = $('#grid');
+  if (!state.fichas.length) {
+    g.innerHTML = `<div class="empty"><h3>Aún no hay fichas</h3><p>Registra el primer daño con fecha, ubicación, tipología, severidad y fotos de la estructura.</p><button class="btn primary" data-act="new">Añadir ficha</button></div>`;
+  } else if (!list.length) {
+    g.innerHTML = `<div class="empty"><h3>Ninguna ficha coincide</h3><p>Cambia la búsqueda o quita los filtros de severidad y tipología.</p></div>`;
+  } else g.innerHTML = list.map(cardHtml).join('');
+}
+
+/* ---------- Render: mapa ---------- */
+function pinSvg(color) {
+  return `<svg viewBox="0 0 24 32" aria-hidden="true"><path d="M12 1C5.900 1 1 5.800 1 11.700 1 19.500 12 31 12 31s11-11.500 11-19.300C23 5.800 18.100 1 12 1z" fill="${color}" stroke="#12171c" stroke-width="1.6"/><circle cx="12" cy="11.500" r="4" fill="#12171c"/></svg>`;
+}
+let lastMapUrl = null;
+function renderMap() {
+  const url = state.mapa?.dataUrl || null;
+  $('#mapEmpty').hidden = !!url; $('#stage').hidden = !url;
+  $('#btnPinMode').disabled = !url;
+  $('#btnMapImg').textContent = url ? 'Cambiar imagen del mapa' : 'Subir imagen del mapa';
+  $('#btnMapImg').classList.toggle('primary', !url);
+  if (url !== lastMapUrl) { $('#mapImg').src = url || ''; lastMapUrl = url; }
+  $('#stage').style.width = (state.zoom * 100) + '%';
+  $('#zVal').textContent = Math.round(state.zoom * 100) + '%';
+  $('#stage').classList.toggle('adding', state.addPin);
+  $('#pinHint').hidden = !state.addPin;
+  const b = $('#btnPinMode'); b.setAttribute('aria-pressed', state.addPin); b.lastChild.textContent = state.addPin ? ' Cancelar pin' : ' Añadir pin';
+
+  const byId = new Map(state.fichas.map(f => [f.id, f]));
+  let html = state.pins.filter(p => byId.has(p.fichaId)).map(p => {
+    const f = byId.get(p.fichaId);
+    return `<button class="pin" style="left:${p.x}%;top:${p.y}%" data-pin="${esc(p.id)}" title="${esc(f.elemento)}: ${esc(f.tipologia)} (${esc(SEV[f.severidad]?.label)})" aria-label="Ver ficha: ${esc(f.elemento)}, severidad ${esc(SEV[f.severidad]?.label)}">${pinSvg(SEV[f.severidad]?.hex || '#999')}</button>`;
+  }).join('');
+  if (state.pending) html += `<div class="pin ghost" style="left:${state.pending.x}%;top:${state.pending.y}%">${pinSvg('#8db6dd')}</div>`;
+  $('#pins').innerHTML = html;
+}
+
+/* ---------- Pestañas ---------- */
+function setTab(t) {
+  state.tab = t;
+  $$('.tab').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === t));
+  $('#viewFichas').hidden = t !== 'fichas'; $('#viewMapa').hidden = t !== 'mapa';
+  if (t !== 'mapa' && state.addPin) { state.addPin = false; renderMap(); }
+}
+$$('.tab').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
+
+/* ---------- Suscripciones en tiempo real ---------- */
+let sigF = '', sigP = '';
+const sig = arr => arr.map(d => d.id + ':' + (d.updatedAt || d.createdAt || '')).join('|');
+backend.listen('fichas', arr => {
+  arr.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const s = sig(arr); if (s === sigF && state.fichas.length === arr.length) return;
+  sigF = s; state.fichas = arr; renderFichas(); renderMap();
+});
+backend.listen('pins', arr => {
+  const s = sig(arr); if (s === sigP && state.pins.length === arr.length) return;
+  sigP = s; state.pins = arr; renderFichas(); renderMap();
+});
+backend.listenDoc('config', 'mapa', d => { state.mapa = d; renderMap(); });
+
+/* ---------- Filtros ---------- */
+$('#tipoFiltro').innerHTML = '<option value="">Todas las tipologías</option>' + TIPOLOGIAS.map(t => `<option>${t}</option>`).join('');
+$('#fTipo').innerHTML = '<option value="">Seleccionar tipología</option>' + TIPOLOGIAS.map(t => `<option>${t}</option>`).join('');
+$('#q').addEventListener('input', e => { state.q = e.target.value; renderFichas(); });
+$('#tipoFiltro').addEventListener('change', e => { state.tipo = e.target.value; renderFichas(); });
+$('#sevChips').addEventListener('click', e => {
+  const b = e.target.closest('[data-sev]'); if (!b) return;
+  state.sev = b.dataset.sev; renderChips(); renderFichas();
+});
+renderChips();
+
+/* ---------- Desplegable de severidad ---------- */
+const dd = $('#sevDd'), ddBtn = $('.dd-btn', dd), ddList = $('.dd-list', dd), ddVal = $('input[name=severidad]', dd);
+ddList.innerHTML = Object.entries(SEV).map(([k, v]) =>
+  `<li role="option" data-v="${k}" id="opt-${k}"><i class="sw" style="background:${v.color}"></i><div><b>${v.label}</b><span class="d">${v.desc}</span></div></li>`).join('');
+function setSev(v) {
+  ddVal.value = v || '';
+  ddBtn.innerHTML = v ? `<i class="sw" style="background:${SEV[v].color}"></i><span>${SEV[v].label}</span>` : '<span class="ph">Seleccionar severidad</span>';
+  $$('li', ddList).forEach(li => li.setAttribute('aria-selected', li.dataset.v === v));
+}
+function toggleDd(open) {
+  ddList.hidden = !open; ddBtn.setAttribute('aria-expanded', open);
+}
+ddBtn.addEventListener('click', () => toggleDd(ddList.hidden));
+ddList.addEventListener('click', e => { const li = e.target.closest('li'); if (!li) return; setSev(li.dataset.v); toggleDd(false); ddBtn.focus(); });
+ddBtn.addEventListener('keydown', e => {
+  const keys = Object.keys(SEV), i = keys.indexOf(ddVal.value);
+  if (e.key === 'ArrowDown') { e.preventDefault(); setSev(keys[Math.min(keys.length - 1, i + 1)]); }
+  if (e.key === 'ArrowUp') { e.preventDefault(); setSev(keys[Math.max(0, i - 1)] || keys[0]); }
+  if (e.key === 'Escape' && !ddList.hidden) { e.stopPropagation(); toggleDd(false); }
+});
+document.addEventListener('click', e => { if (!dd.contains(e.target)) toggleDd(false); });
+
+/* ---------- Formulario de ficha ---------- */
+const dlgFicha = $('#dlgFicha'), form = $('#fichaForm');
+let editingId = null, photos = [], busy = false;
+
+$('#fFecha').addEventListener('input', e => {
+  const d = e.target.value.replace(/\D/g, '').slice(0, 6);
+  e.target.value = d.length > 4 ? `${d.slice(0,2)}/${d.slice(2,4)}/${d.slice(4)}` : d.length > 2 ? `${d.slice(0,2)}/${d.slice(2)}` : d;
+});
+
+function renderThumbs() {
+  $('#thumbs').innerHTML = photos.map((src, i) => `<div class="thumb"><img src="${src}" alt="Foto ${i + 1}"><button type="button" data-rm="${i}" aria-label="Quitar foto ${i + 1}">×</button></div>`).join('');
+  $('#photoCount').textContent = `(${photos.length} de ${MAX_FOTOS})`;
+  const full = photos.length >= MAX_FOTOS;
+  $('#drop').setAttribute('aria-disabled', full); $('#photoInput').disabled = full;
+  $('#dropText').textContent = full ? 'Llegaste al máximo de 4 fotos' : 'Seleccionar fotos o tomar una con la cámara';
+}
+$('#thumbs').addEventListener('click', e => {
+  const b = e.target.closest('[data-rm]'); if (!b) return;
+  photos.splice(+b.dataset.rm, 1); renderThumbs();
+});
+$('#photoInput').addEventListener('change', async e => {
+  const files = [...e.target.files].slice(0, MAX_FOTOS - photos.length); e.target.value = '';
+  if (!files.length) return;
+  busy = true; $('#btnSave').disabled = true; $('#dropText').textContent = 'Comprimiendo fotos…';
+  try {
+    for (const f of files) photos.push(await compress(f, 1100, PHOTO_MAX_CHARS));
+  } catch (err) { toast(err.message, true); }
+  busy = false; $('#btnSave').disabled = false; renderThumbs();
+});
+
+function openForm(f) {
+  editingId = f?.id || null;
+  $('#fichaTitle').textContent = f ? 'Editar ficha' : 'Añadir ficha';
+  form.reset(); $$('[data-err]', form).forEach(s => s.textContent = '');
+  form.fecha.value = f?.fecha || today();
+  form.ubicacion.value = f?.ubicacion || ''; form.elemento.value = f?.elemento || '';
+  form.ubicacionDano.value = f?.ubicacionDano || ''; form.tipologia.value = f?.tipologia || '';
+  form.extension.value = f?.extension || ''; form.comentario.value = f?.comentario || '';
+  setSev(f?.severidad || ''); toggleDd(false);
+  photos = [...(f?.fotos || [])]; renderThumbs();
+  dlgFicha.showModal();
+}
+
+function validate(v) {
+  const e = {};
+  const m = /^(\d{2})\/(\d{2})\/(\d{2})$/.exec(v.fecha);
+  if (!m || +m[1] < 1 || +m[1] > 31 || +m[2] < 1 || +m[2] > 12) e.fecha = 'Escribe la fecha como DD/MM/AA.';
+  if (!v.ubicacion.trim()) e.ubicacion = 'Indica la ubicación.';
+  if (!v.elemento.trim()) e.elemento = 'Indica el elemento afectado.';
+  if (!v.tipologia) e.tipologia = 'Elige una tipología.';
+  if (!v.severidad) e.severidad = 'Elige un nivel de severidad.';
+  if (!photos.length) e.fotos = 'Añade al menos una foto.';
+  return e;
+}
+
+form.addEventListener('submit', async ev => {
+  ev.preventDefault(); if (busy) return;
+  const v = Object.fromEntries(new FormData(form).entries());
+  const errs = validate(v);
+  $$('[data-err]', form).forEach(s => s.textContent = errs[s.dataset.err] || '');
+  if (Object.keys(errs).length) { $('[data-err]:not(:empty)', form)?.scrollIntoView({ block: 'center', behavior: 'smooth' }); return; }
+  const data = {
+    fecha: v.fecha, ubicacion: v.ubicacion.trim(), elemento: v.elemento.trim(), ubicacionDano: v.ubicacionDano.trim(),
+    tipologia: v.tipologia, extension: v.extension.trim(), severidad: v.severidad, comentario: v.comentario.trim(),
+    fotos: photos, updatedAt: Date.now()
+  };
+  if (JSON.stringify(data).length > DOC_MAX_CHARS) { toast('Las fotos pesan demasiado para un solo registro. Quita una o usa imágenes más pequeñas.', true); return; }
+  try {
+    if (editingId) await backend.update('fichas', editingId, data);
+    else await backend.add('fichas', { ...data, createdAt: Date.now() });
+    dlgFicha.close(); toast(editingId ? 'Ficha actualizada' : 'Ficha guardada');
+  } catch (err) { toast('No se pudo guardar: ' + (err.message || err), true); }
+});
+
+/* ---------- Confirmación ---------- */
+const dlgConfirm = $('#dlgConfirm'); let onConfirm = null;
+function confirmDlg(title, text, label, fn) {
+  $('#cfTitle').textContent = title; $('#cfText').textContent = text; $('#cfOk').textContent = label; onConfirm = fn; dlgConfirm.showModal();
+}
+$('#cfOk').addEventListener('click', async () => { dlgConfirm.close(); try { await onConfirm?.(); } catch (e) { toast('No se pudo eliminar: ' + (e.message || e), true); } });
+
+function askDeleteFicha(id) {
+  const f = state.fichas.find(x => x.id === id); if (!f) return;
+  const pins = state.pins.filter(p => p.fichaId === id);
+  confirmDlg('Eliminar ficha',
+    `Se eliminará la ficha «${f.elemento}» (${f.tipologia})${pins.length ? ` y ${pins.length === 1 ? 'su pin' : 'sus ' + pins.length + ' pins'} del mapa` : ''}. Esta acción no se puede deshacer.`,
+    'Eliminar ficha',
+    async () => { await backend.removeMany([['fichas', id], ...pins.map(p => ['pins', p.id])]); $('#dlgView').close(); toast('Ficha eliminada'); });
+}
+
+/* ---------- Visor de fotos ---------- */
+const lb = { photos: [], i: 0 }, dlgLight = $('#dlgLight');
+function showLb() {
+  $('#lbImg').src = lb.photos[lb.i]; $('#lbCount').textContent = `${lb.i + 1} de ${lb.photos.length}`;
+  $('#lbPrev').hidden = $('#lbNext').hidden = lb.photos.length < 2;
+}
+$('#lbPrev').onclick = () => { lb.i = (lb.i + lb.photos.length - 1) % lb.photos.length; showLb(); };
+$('#lbNext').onclick = () => { lb.i = (lb.i + 1) % lb.photos.length; showLb(); };
+dlgLight.addEventListener('click', e => { if (e.target === dlgLight) dlgLight.close(); });
+document.addEventListener('click', e => {
+  const img = e.target.closest('.photos img'); if (!img) return;
+  const f = state.fichas.find(x => x.id === img.dataset.ficha); if (!f) return;
+  lb.photos = f.fotos; lb.i = +img.dataset.i; showLb(); dlgLight.showModal();
+});
+
+/* ---------- Acciones de tarjetas ---------- */
+$('#btnAdd').addEventListener('click', () => openForm());
+document.addEventListener('click', e => {
+  const a = e.target.closest('[data-act]'); if (!a) return;
+  const id = a.dataset.id;
+  if (a.dataset.act === 'new') openForm();
+  if (a.dataset.act === 'edit') { $('#dlgView').close(); openForm(state.fichas.find(f => f.id === id)); }
+  if (a.dataset.act === 'del') askDeleteFicha(id);
+  if (a.dataset.act === 'delpin') askDeletePin(id);
+});
+$$('[data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog').close()));
+
+/* ---------- Mapa: imagen ---------- */
+$('#btnMapImg').addEventListener('click', () => $('#mapFile').click());
+$('#mapFile').addEventListener('change', async e => {
+  const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+  try {
+    toast('Comprimiendo imagen…');
+    const dataUrl = await compress(file, 1800, MAP_MAX_CHARS, 0.8);
+    await backend.set('config', 'mapa', { dataUrl, updatedAt: Date.now() });
+    toast('Imagen del mapa guardada');
+  } catch (err) { toast('No se pudo guardar el mapa: ' + (err.message || err), true); }
+});
+
+/* ---------- Mapa: zoom ---------- */
+const setZoom = z => { state.zoom = Math.min(4, Math.max(1, z)); renderMap(); };
+$('#zIn').onclick = () => setZoom(state.zoom + 0.5);
+$('#zOut').onclick = () => setZoom(state.zoom - 0.5);
+
+/* ---------- Mapa: añadir pin ---------- */
+$('#btnPinMode').addEventListener('click', () => { state.addPin = !state.addPin; state.pending = null; renderMap(); });
+$('#stage').addEventListener('click', e => {
+  if (!state.addPin || e.target.closest('.pin')) return;
+  const r = $('#mapImg').getBoundingClientRect();
+  const x = ((e.clientX - r.left) / r.width) * 100, y = ((e.clientY - r.top) / r.height) * 100;
+  if (x < 0 || x > 100 || y < 0 || y > 100) return;
+  if (!state.fichas.length) { toast('Primero crea una ficha para poder vincularla.', true); return; }
+  state.pending = { x: +x.toFixed(3), y: +y.toFixed(3) }; renderMap(); openPick();
+});
+
+const dlgPick = $('#dlgPick');
+function renderPick() {
+  const q = $('#pickQ').value.trim().toLowerCase();
+  const pinned = new Set(state.pins.map(p => p.fichaId));
+  const list = state.fichas.filter(f => !q || [f.elemento, f.ubicacion, f.tipologia, f.fecha].some(v => String(v || '').toLowerCase().includes(q)));
+  $('#pickList').innerHTML = list.length ? list.map(f => `
+    <button type="button" class="pick" data-pick="${esc(f.id)}">
+      <img src="${f.fotos?.[0] || ''}" alt="">
+      <span class="t"><b>${esc(f.elemento)}</b><span>${esc(f.tipologia)} en ${esc(f.ubicacion)}${pinned.has(f.id) ? ' (ya tiene pin)' : ''}</span></span>
+      ${sevBadge(f.severidad)}
+    </button>`).join('') : '<p style="color:var(--muted);margin:8px 0 0">Ninguna ficha coincide con la búsqueda.</p>';
+}
+function openPick() { $('#pickQ').value = ''; renderPick(); dlgPick.showModal(); }
+$('#pickQ').addEventListener('input', renderPick);
+$('#pickList').addEventListener('click', async e => {
+  const b = e.target.closest('[data-pick]'); if (!b || !state.pending) return;
+  const pos = state.pending; state.pending = null; state.addPin = false;
+  dlgPick.close(); renderMap();
+  try { await backend.add('pins', { fichaId: b.dataset.pick, x: pos.x, y: pos.y, createdAt: Date.now(), updatedAt: Date.now() }); toast('Pin añadido'); }
+  catch (err) { toast('No se pudo guardar el pin: ' + (err.message || err), true); }
+});
+dlgPick.addEventListener('close', () => { if (state.pending) { state.pending = null; renderMap(); } });
+
+/* ---------- Mapa: ver y eliminar pin ---------- */
+const dlgView = $('#dlgView');
+$('#pins').addEventListener('click', e => {
+  const b = e.target.closest('[data-pin]'); if (!b || state.addPin) return;
+  const pin = state.pins.find(p => p.id === b.dataset.pin); const f = pin && state.fichas.find(x => x.id === pin.fichaId); if (!f) return;
+  $('#viewTitle').textContent = f.elemento;
+  $('#viewBody').innerHTML = `${photosHtml(f, true)}<div style="padding:18px 22px 8px"><div class="card-head"><span style="color:var(--muted)">Ficha técnica</span>${sevBadge(f.severidad)}</div>${fieldsHtml(f)}</div>`;
+  $('#viewFoot').innerHTML = `
+    <button class="btn danger" data-act="delpin" data-id="${esc(pin.id)}">Eliminar pin</button>
+    <button class="btn" data-act="edit" data-id="${esc(f.id)}">Editar ficha</button>
+    <button class="btn primary" data-close>Cerrar</button>`;
+  $('[data-close]', $('#viewFoot')).addEventListener('click', () => dlgView.close());
+  dlgView.showModal();
+});
+function askDeletePin(id) {
+  confirmDlg('Eliminar pin', 'Se quitará el pin del mapa. La ficha técnica se conserva.', 'Eliminar pin',
+    async () => { await backend.remove('pins', id); dlgView.close(); toast('Pin eliminado'); });
+}
+
+/* ---------- Teclado ---------- */
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && state.addPin && !$$('dialog[open]').length) { state.addPin = false; state.pending = null; renderMap(); }
+  if (dlgLight.open && e.key === 'ArrowLeft') $('#lbPrev').click();
+  if (dlgLight.open && e.key === 'ArrowRight') $('#lbNext').click();
+});
+
+renderFichas(); renderMap();
+</script>
+</body>
+</html>
